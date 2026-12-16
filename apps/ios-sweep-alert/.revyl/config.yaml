@@ -1,0 +1,32 @@
+project:
+    id: 13842d48-c806-4e56-9f09-df1a01ebefd9
+build:
+    framework: ios
+    profiles:
+        development:
+            ios:
+                app_id: ee303738-1c98-4c7b-b471-ed70d8ea5245
+                build_commands:
+                    - >-
+                      xcodebuild -project SweepAlertSwift.xcodeproj -scheme SweepAlertSwift
+                      -configuration Debug -sdk iphonesimulator
+                      -destination 'generic/platform=iOS Simulator' -derivedDataPath build
+                      ARCHS=arm64 ONLY_ACTIVE_ARCH=YES COMPILER_INDEX_STORE_ENABLE=NO
+                output_path: build/Build/Products/Debug-iphonesimulator/SweepAlertSwift.app
+pr_review:
+    triggers:
+        drafts: true
+    build:
+        kind: revyl
+        profile: development
+    proof_of_changes:
+        enabled: true
+        harness:
+            kind: revyl
+        system_prompt: >-
+            SweepAlert is a native SwiftUI app with a map of San Francisco and
+            street-cleaning schedules read from a bundled data file. It opens
+            signed out; signing in needs an Auth0 account the proof cannot use,
+            so prove changes on the signed-out experience. iOS may ask for
+            location access when the app opens; answering it either way is
+            fine. Never submit the Auth0 sign-in form.

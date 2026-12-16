@@ -290,7 +290,18 @@ struct ContentView: View {
                         .padding(.bottom, 28)
                 }
 
-                if !authentication.isAuthenticated {
+                if !authentication.isAuthenticated && (parkedPin != nil || rulesLoading) {
+                    GuestCurbCheckPanel(
+                        rules: rules,
+                        loading: rulesLoading,
+                        isSigningIn: authentication.isLoading,
+                        onSignIn: signIn,
+                        onClear: clearPin
+                    )
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 24)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                } else if !authentication.isAuthenticated {
                     SignedOutPanel(
                         isLoading: authentication.isLoading,
                         onSignIn: signIn,
@@ -432,7 +443,7 @@ struct ContentView: View {
                 }
 
                 if let parkedPin, !selectedSessionMatchesPendingPin {
-                    Marker("Parked here", systemImage: "mappin.circle.fill", coordinate: parkedPin.coordinate)
+                    Marker(authentication.isAuthenticated ? "Parked here" : "Curb check", systemImage: "mappin.circle.fill", coordinate: parkedPin.coordinate)
                         .tint(.red)
                 }
 
@@ -555,8 +566,7 @@ struct ContentView: View {
 
     private func dropPin(at coordinate: CLLocationCoordinate2D) {
         guard authentication.isAuthenticated else {
-            statusMessage = "Sign in to create or join a car crew before setting a parking spot."
-            settingsPresented = true
+            checkCurbAsGuest(at: coordinate)
             return
         }
 
@@ -580,6 +590,14 @@ struct ContentView: View {
         activeParkingSessionId = UUID().uuidString
         activeParkingSessionIsRemote = false
         lookupRules(near: coordinate, carId: car.id, previousRemoteSessionId: previousRemoteSessionId)
+    }
+
+    private func checkCurbAsGuest(at coordinate: CLLocationCoordinate2D) {
+        parkedPin = ParkedLocation(coordinate: coordinate, droppedAt: Date())
+        rules = nil
+        selectedSide = nil
+        sideWasOverridden = false
+        lookupRules(near: coordinate, shouldSync: false, schedulesReminder: false)
     }
 
     private func clearPin() {
@@ -671,6 +689,7 @@ struct ContentView: View {
         carId: String? = nil,
         previousRemoteSessionId: String? = nil,
         shouldSync: Bool = true,
+        schedulesReminder: Bool = true,
         preferredSide: String? = nil
     ) {
         rulesLoading = true
@@ -693,7 +712,7 @@ struct ContentView: View {
             sideWasOverridden = preferredSide != nil
             rulesLoading = false
 
-            if let first = firstRule(in: sweepRules, side: initialSide) {
+            if schedulesReminder, let first = firstRule(in: sweepRules, side: initialSide) {
                 scheduleNotificationIfEnabled(for: first)
                 if shouldSync, let carId {
                     syncParkingSession(
@@ -1632,7 +1651,7 @@ struct SignedOutPanel: View {
                         .font(.system(size: 18, weight: .bold, design: .rounded))
                         .foregroundStyle(sweepInk)
 
-                    Text("Sign in to save cars, share invite links, and sync alerts.")
+                    Text("Tap any street to check its sweeping schedule. Sign in to save cars and sync alerts.")
                         .font(.system(size: 13, weight: .medium, design: .rounded))
                         .foregroundStyle(sweepMuted)
                         .fixedSize(horizontal: false, vertical: true)
@@ -1683,6 +1702,166 @@ struct SignedOutPanel: View {
                 .stroke(Color.white.opacity(0.58), lineWidth: 1)
         }
         .shadow(color: .black.opacity(0.14), radius: 18, x: 0, y: 8)
+    }
+}
+
+struct GuestCurbCheckPanel: View {
+    let rules: [SweepRule]?
+    let loading: Bool
+    let isSigningIn: Bool
+    let onSignIn: () -> Void
+    let onClear: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            if loading || rules == nil {
+                loadingContent
+            } else if let rules, let top = firstRule(in: rules, side: bestSide(in: rules)) ?? rules.first {
+                summary(top)
+                nearbyRules(rules)
+            } else {
+                noRulesContent
+            }
+
+            actions
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color(.systemBackground).opacity(0.96))
+        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                .stroke(Color.white.opacity(0.58), lineWidth: 1)
+        }
+        .shadow(color: .black.opacity(0.14), radius: 18, x: 0, y: 8)
+        .accessibilityIdentifier("guest-curb-check")
+    }
+
+    private var loadingContent: some View {
+        HStack(spacing: 12) {
+            ProgressView()
+                .tint(sweepBlue)
+                .frame(width: 42, height: 42)
+                .background(sweepBlue.opacity(0.12))
+                .clipShape(Circle())
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text("Reading curb rules")
+                    .font(.system(size: 18, weight: .bold, design: .rounded))
+                    .foregroundStyle(sweepInk)
+
+                Text("Checking nearby SF sweeping schedules...")
+                    .font(.system(size: 13, weight: .medium, design: .rounded))
+                    .foregroundStyle(sweepMuted)
+            }
+        }
+    }
+
+    private var noRulesContent: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "checkmark.circle.fill")
+                .font(.system(size: 20, weight: .bold))
+                .foregroundStyle(Color.green)
+                .frame(width: 42, height: 42)
+                .background(Color.green.opacity(0.12))
+                .clipShape(Circle())
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text("No street cleaning found")
+                    .font(.system(size: 18, weight: .bold, design: .rounded))
+                    .foregroundStyle(sweepInk)
+
+                Text("No sweeping schedule found near this spot. Double-check the pin is on the street.")
+                    .font(.system(size: 13, weight: .medium, design: .rounded))
+                    .foregroundStyle(sweepMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private func summary(_ top: SweepRule) -> some View {
+        let statusColor = urgencyColor(top.hoursUntil)
+        return HStack(alignment: .center, spacing: 12) {
+            Image(systemName: top.hoursUntil < 12 ? "exclamationmark.triangle.fill" : "sparkles")
+                .font(.system(size: 18, weight: .bold))
+                .foregroundStyle(statusColor)
+                .frame(width: 42, height: 42)
+                .background(statusColor.opacity(0.16))
+                .clipShape(Circle())
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text(urgencyLabel(top.nextOccurrence))
+                    .font(.system(size: 20, weight: .bold, design: .rounded))
+                    .foregroundStyle(sweepInk)
+                    .lineLimit(2)
+                    .minimumScaleFactor(0.82)
+
+                Text(ruleSummary(top))
+                    .font(.system(size: 13, weight: .medium, design: .rounded))
+                    .foregroundStyle(sweepMuted)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+            }
+        }
+        .accessibilityIdentifier("guest-curb-check-summary")
+    }
+
+    private func nearbyRules(_ rules: [SweepRule]) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("Nearby rules")
+                    .font(.system(size: 13, weight: .bold, design: .rounded))
+                    .foregroundStyle(sweepInk)
+
+                Spacer()
+
+                Text("\(rules.count) match\(rules.count == 1 ? "" : "es") within \(Int(searchRadiusMeters))m")
+                    .font(.system(size: 12, weight: .semibold, design: .rounded))
+                    .foregroundStyle(sweepMuted)
+            }
+
+            ForEach(rules.prefix(2)) { rule in
+                RuleRow(rule: rule)
+            }
+        }
+    }
+
+    private var actions: some View {
+        HStack(spacing: 10) {
+            Button(action: onSignIn) {
+                HStack(spacing: 8) {
+                    if isSigningIn {
+                        ProgressView()
+                            .controlSize(.small)
+                            .tint(.white)
+                    } else {
+                        Image(systemName: "person.crop.circle.badge.plus")
+                            .font(.system(size: 14, weight: .bold))
+                    }
+
+                    Text(isSigningIn ? "Checking account" : "Sign in to save this spot")
+                        .font(.system(size: 15, weight: .bold, design: .rounded))
+                }
+                .foregroundStyle(.white)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 12)
+                .background(Color.red)
+                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            }
+            .disabled(isSigningIn)
+            .accessibilityIdentifier("guest-curb-check-sign-in-button")
+
+            Button(action: onClear) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 15, weight: .bold))
+                    .foregroundStyle(sweepInk)
+                    .frame(width: 46, height: 46)
+                    .background(Color(.secondarySystemBackground))
+                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            }
+            .accessibilityLabel("Clear pin")
+            .accessibilityIdentifier("guest-curb-check-clear-button")
+        }
     }
 }
 
